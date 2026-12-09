@@ -32,7 +32,7 @@ nf = nf or {}
 
 nf.cfg = {
   nightSeconds = 120,
-  daySeconds = 600,
+  daySeconds = 300,
   nightWarning = 30,   -- warn this many seconds before night ends
   dayWarning = 60,     -- warn this many seconds before day ends
   partySay = "pt ",    -- command prefix for speaking in party chat (adjust if yours differs)
