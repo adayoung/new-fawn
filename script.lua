@@ -9,7 +9,12 @@
 --   nf add <name> [<name> ...]   add players (setup only)
 --   nf remove <name>             remove a player (setup only)
 --   nf role <name> wolf|fawn     assign a role manually
---   nf roll                      auto-assign roles (1 wolf per 4, min 2)
+--   nf roll                      auto-assign roles (1 wolf per 4 fawns, min 2)
+--   nf kick <name>               kick a player out mid-game (their role is gone)
+--   nf kick <name> <other>       kick them and hand their role to <other>:
+--                                  a new player (joins the game), or for a wolf,
+--                                  a fawn already in the meadow
+--   nf kick <name> random        kick a wolf and turn a random fawn into a wolf
 --   nf start / nf stop           start or stop the game
 --   nf skip                      resolve the current phase right now
 --   nf hold / nf resume          pause / restart the phase timer
@@ -161,7 +166,8 @@ function nf.roll()
   local S = nf.S
   if S.phase ~= "setup" then say("Roles can only be rolled during setup.") return end
   local n = #S.order
-  local wolves = math.max(2, math.floor(n / 4))
+  -- 1 wolf to every 4 fawns, so about 1 wolf per 5 players (rounded), min 2
+  local wolves = math.max(2, math.floor(n / 5 + 0.5))
   if n < wolves + 1 then say("Not enough players to roll roles yet.") return end
   local pool = {}
   for i, name in ipairs(S.order) do pool[i] = name end
@@ -417,6 +423,88 @@ function nf.stop()
   nf.finish(nil)
 end
 
+-- Kick a player. Optionally give their role to someone else.
+function nf.kick(name, replacement)
+  local S = nf.S
+  name = norm(name)
+  local p = S.players[name]
+  if not p then say(name .. " isn't in the game.") return end
+  if S.phase == "setup" then
+    nf.remove(name)
+    return
+  end
+  if S.phase == "over" then say("The game is over. Use 'nf reset' to start fresh.") return end
+  if p.status ~= "meadow" then say(name .. " is already out of the meadow.") return end
+
+  -- Work out who (if anyone) takes over the role
+  local newName, isNew
+  if replacement then
+    if tostring(replacement):lower() == "random" then
+      local fawns = nf.meadowFawns()
+      if p.role ~= "wolf" then say("'random' only works when kicking a wolf.") return end
+      if #fawns < 2 then say("Not enough fawns to turn one into a wolf.") return end
+      newName = pick(fawns)
+    else
+      newName = norm(replacement)
+      local t = S.players[newName]
+      if t then
+        if t.status ~= "meadow" then say(newName .. " has already left the meadow.") return end
+        if p.role ~= "wolf" or t.role ~= "fawn" then
+          say("Only a fawn can take over a wolf's role. To replace a fawn, bring in a new player.")
+          return
+        end
+      else
+        isNew = true
+      end
+    end
+  elseif p.role == "wolf" and #nf.meadowWolves() == 1 then
+    say(name .. " is the last wolf! Hand the role over with 'nf kick " .. name .. " <other>', or use 'nf stop' to end the game.")
+    return
+  end
+
+  local role = p.role
+  p.status = "kicked"
+
+  -- Drop their votes, and any votes aimed at them
+  S.votes[name] = nil
+  for voter, target in pairs(S.votes) do
+    if target == name then S.votes[voter] = nil end
+  end
+
+  nf.party(name .. " has left the meadow.")
+
+  if newName then
+    if isNew then
+      S.players[newName] = { role = role, status = "meadow", cuddled = (role == "fawn") and p.cuddled or 0 }
+      S.order[#S.order + 1] = newName
+      nf.party(newName .. " has joined the meadow in their place!")
+    else
+      S.players[newName].role = "wolf"
+    end
+    p.role = "none"  -- their role now lives with the new player
+
+    if role == "wolf" then
+      local pack = nf.meadowWolves()
+      nf.tell(newName, "You are now a WOLF! Your pack: " .. table.concat(pack, ", ") .. ". Cuddle every fawn at least once to win, and don't get chased out!")
+      if S.phase == "night" then
+        nf.tell(newName, "It's night: tell me 'cuddle <name>' to vote. Other messages are relayed to your pack.")
+      end
+      for _, w in ipairs(pack) do
+        if w ~= newName then nf.tell(w, "[Den] " .. name .. " left the pack, and " .. newName .. " is a wolf now!") end
+      end
+    else
+      nf.tell(newName, "You are now a FAWN! Find the wolves hiding in the meadow and chase them all out. You've been cuddled " .. S.players[newName].cuddled .. "x so far.")
+    end
+    say(name .. " kicked. " .. newName .. " takes over as " .. role .. ".")
+  else
+    if role == "wolf" then tellWolves("[Den] " .. name .. " left the pack.") end
+    say(name .. " kicked (they were a " .. role .. ").")
+  end
+
+  nf.save()
+  if not nf.checkWin() then nf.status() end
+end
+
 function nf.skip()
   local phase = nf.S.phase
   if phase == "night" then
@@ -551,6 +639,8 @@ alias("^nf add (.+)$", [[nf.add(matches[2])]])
 alias("^nf remove (\\w+)$", [[nf.remove(matches[2])]])
 alias("^nf role (\\w+) (wolf|fawn)$", [[nf.setRole(matches[2], matches[3])]])
 alias("^nf roll$", [[nf.roll()]])
+alias("^nf kick (\\w+)$", [[nf.kick(matches[2])]])
+alias("^nf kick (\\w+) (\\w+)$", [[nf.kick(matches[2], matches[3])]])
 alias("^nf start$", [[nf.start()]])
 alias("^nf stop$", [[nf.stop()]])
 alias("^nf skip$", [[nf.skip()]])
