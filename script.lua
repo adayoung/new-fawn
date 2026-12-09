@@ -1,0 +1,580 @@
+-- ============================================================================
+-- NEW FAWN: a cozy fawns-vs-wolves game for Achaea, run from Mudlet
+-- ============================================================================
+-- Install: in Mudlet, open the Script Editor, add a new Script, paste this in
+-- and save. Re-saving reloads it safely (old aliases and handlers are removed).
+-- Needs GMCP on (Achaea sends gmcp.Comm.Channel.Text by default).
+--
+-- Host commands (type them in Mudlet):
+--   nf add <name> [<name> ...]   add players (setup only)
+--   nf remove <name>             remove a player (setup only)
+--   nf role <name> wolf|fawn     assign a role manually
+--   nf roll                      auto-assign roles (1 wolf per 4, min 2)
+--   nf start / nf stop           start or stop the game
+--   nf skip                      resolve the current phase right now
+--   nf hold / nf resume          pause / restart the phase timer
+--   nf status                    show players, roles, cuddles, votes
+--   nf reset                     wipe everything and go back to setup
+--
+-- Player commands:
+--   night, as a tell to the host:   cuddle <name>   (anything else = den chat)
+--   day, in party chat:             chase <name>
+-- ============================================================================
+
+nf = nf or {}
+
+nf.cfg = {
+  nightSeconds = 120,
+  daySeconds = 600,
+  nightWarning = 30,   -- warn this many seconds before night ends
+  dayWarning = 60,     -- warn this many seconds before day ends
+  partySay = "pt ",    -- command prefix for speaking in party chat (adjust if yours differs)
+  savePath = getMudletHomeDir() .. "/newfawn_state.lua",
+}
+
+math.randomseed(os.time())
+
+----------------------------------------------------------------------------
+-- Small helpers
+----------------------------------------------------------------------------
+
+local function freshState()
+  return {
+    phase = "setup",   -- setup | night | day | over
+    round = 0,
+    held = false,
+    remaining = 0,
+    deadline = 0,
+    order = {},        -- player names in join order
+    players = {},      -- [name] = { role = "wolf"|"fawn"|"none", status = "meadow"|"chased", cuddled = 0 }
+    votes = {},        -- [voter] = target (the last vote wins)
+  }
+end
+
+nf.S = nf.S or freshState()
+nf.timers = nf.timers or {}
+
+local function say(msg)
+  cecho("\n<pink>[New Fawn]<reset> " .. msg .. "\n")
+end
+
+local function norm(name)
+  name = tostring(name or ""):gsub("%s+", "")
+  return name:sub(1, 1):upper() .. name:sub(2):lower()
+end
+
+local function stripAnsi(s)
+  return (s:gsub("\27%[[%d;]*m", ""))
+end
+
+function nf.party(msg)
+  send(nf.cfg.partySay .. msg, false)
+end
+
+function nf.tell(name, msg)
+  send("tell " .. name .. " " .. msg, false)
+end
+
+function nf.save()
+  table.save(nf.cfg.savePath, nf.S)
+end
+
+local function pick(list)
+  return list[math.random(#list)]
+end
+
+----------------------------------------------------------------------------
+-- Player queries
+----------------------------------------------------------------------------
+
+local function playersWhere(fn)
+  local out = {}
+  for _, n in ipairs(nf.S.order) do
+    local p = nf.S.players[n]
+    if fn(n, p) then out[#out + 1] = n end
+  end
+  return out
+end
+
+function nf.meadowAll()
+  return playersWhere(function(_, p) return p.status == "meadow" end)
+end
+
+function nf.meadowWolves()
+  return playersWhere(function(_, p) return p.status == "meadow" and p.role == "wolf" end)
+end
+
+function nf.meadowFawns()
+  return playersWhere(function(_, p) return p.status == "meadow" and p.role == "fawn" end)
+end
+
+local function tellWolves(msg)
+  for _, w in ipairs(nf.meadowWolves()) do nf.tell(w, msg) end
+end
+
+----------------------------------------------------------------------------
+-- Setup commands
+----------------------------------------------------------------------------
+
+function nf.add(names)
+  local S = nf.S
+  if S.phase ~= "setup" then say("Players can only be added during setup.") return end
+  for raw in tostring(names):gmatch("%a+") do
+    local n = norm(raw)
+    if S.players[n] then
+      say(n .. " is already in the meadow.")
+    else
+      S.players[n] = { role = "none", status = "meadow", cuddled = 0 }
+      S.order[#S.order + 1] = n
+      say("Added " .. n .. ".")
+    end
+  end
+  nf.save()
+end
+
+function nf.remove(name)
+  local S = nf.S
+  if S.phase ~= "setup" then say("Players can only be removed during setup.") return end
+  name = norm(name)
+  if not S.players[name] then say(name .. " isn't in the game.") return end
+  S.players[name] = nil
+  for i, n in ipairs(S.order) do
+    if n == name then table.remove(S.order, i) break end
+  end
+  say("Removed " .. name .. ".")
+  nf.save()
+end
+
+function nf.setRole(name, role)
+  local S = nf.S
+  if S.phase ~= "setup" then say("Roles can only be set during setup.") return end
+  name = norm(name)
+  role = tostring(role):lower()
+  if not S.players[name] then say(name .. " isn't in the game.") return end
+  if role ~= "wolf" and role ~= "fawn" then say("Role must be wolf or fawn.") return end
+  S.players[name].role = role
+  say(name .. " is now a " .. role .. ".")
+  nf.save()
+end
+
+function nf.roll()
+  local S = nf.S
+  if S.phase ~= "setup" then say("Roles can only be rolled during setup.") return end
+  local n = #S.order
+  local wolves = math.max(2, math.floor(n / 4))
+  if n < wolves + 1 then say("Not enough players to roll roles yet.") return end
+  local pool = {}
+  for i, name in ipairs(S.order) do pool[i] = name end
+  for i = #pool, 2, -1 do
+    local j = math.random(i)
+    pool[i], pool[j] = pool[j], pool[i]
+  end
+  for i, name in ipairs(pool) do
+    S.players[name].role = (i <= wolves) and "wolf" or "fawn"
+  end
+  say("Rolled roles for " .. n .. " players: " .. wolves .. " wolves, " .. (n - wolves) .. " fawns.")
+  nf.status()
+  nf.save()
+end
+
+----------------------------------------------------------------------------
+-- Voting
+----------------------------------------------------------------------------
+
+-- Returns the winning target (random among ties), the counts, and how many tied.
+function nf.tally()
+  local counts, best = {}, 0
+  for _, target in pairs(nf.S.votes) do
+    counts[target] = (counts[target] or 0) + 1
+    if counts[target] > best then best = counts[target] end
+  end
+  if best == 0 then return nil, counts, 0 end
+  local tied = {}
+  for target, c in pairs(counts) do
+    if c == best then tied[#tied + 1] = target end
+  end
+  table.sort(tied)
+  return tied[math.random(#tied)], counts, #tied
+end
+
+local function countsText(counts)
+  local names = {}
+  for target in pairs(counts) do names[#names + 1] = target end
+  table.sort(names, function(a, b)
+    if counts[a] ~= counts[b] then return counts[a] > counts[b] end
+    return a < b
+  end)
+  local parts = {}
+  for _, t in ipairs(names) do parts[#parts + 1] = t .. " " .. counts[t] end
+  return table.concat(parts, ", ")
+end
+
+----------------------------------------------------------------------------
+-- Timers
+----------------------------------------------------------------------------
+
+function nf.killTimers()
+  for _, id in ipairs(nf.timers) do killTimer(id) end
+  nf.timers = {}
+end
+
+function nf.schedule(seconds, kind)
+  local S = nf.S
+  nf.killTimers()
+  S.deadline = os.time() + seconds
+  S.held = false
+  local warn = (kind == "night") and nf.cfg.nightWarning or nf.cfg.dayWarning
+  nf.timers[#nf.timers + 1] = tempTimer(seconds, function() nf.onTimer(kind) end)
+  if seconds > warn then
+    nf.timers[#nf.timers + 1] = tempTimer(seconds - warn, function() nf.onWarning(kind, warn) end)
+  end
+  nf.save()
+end
+
+function nf.onTimer(kind)
+  if nf.S.phase ~= kind or nf.S.held then return end
+  if kind == "night" then nf.resolveNight() else nf.resolveDay() end
+end
+
+function nf.onWarning(kind, secs)
+  if nf.S.phase ~= kind or nf.S.held then return end
+  if kind == "night" then
+    tellWolves("Only " .. secs .. " seconds of moonlight left! Cast your cuddle votes!")
+  else
+    nf.party(secs .. " seconds left to chase! No votes means nobody goes.")
+  end
+end
+
+function nf.hold()
+  local S = nf.S
+  if (S.phase ~= "night" and S.phase ~= "day") or S.held then
+    say("Nothing to hold right now.")
+    return
+  end
+  S.remaining = math.max(1, S.deadline - os.time())
+  nf.killTimers()
+  S.held = true
+  nf.save()
+  say("Timer held with " .. S.remaining .. " seconds left. Type 'nf resume' to continue.")
+end
+
+function nf.resume()
+  local S = nf.S
+  if not S.held then say("The timer isn't held.") return end
+  nf.schedule(math.max(1, S.remaining), S.phase)
+  say("Timer resumed.")
+end
+
+----------------------------------------------------------------------------
+-- Phases
+----------------------------------------------------------------------------
+
+local cuddleTexts = {
+  "Pad, pad, pad... a warm, fluffy wolf snuck up in the dark and gave you the BEST cuddle! You've been cuddled! Tell the meadow if you like, or keep it a secret.",
+  "Something soft and furry nuzzled you in the moonlight... you were cuddled by a wolf! Whether you announce it is up to you.",
+  "A shadow slipped through the meadow and wrapped you in a big, cozy wolf cuddle. Aww! You were cuddled, and you may share that tomorrow or not.",
+}
+
+function nf.startNight()
+  local S = nf.S
+  S.phase = "night"
+  S.round = S.round + 1
+  S.votes = {}
+  nf.party("Night " .. S.round .. " falls over the meadow. The fawns curl up and close their sleepy eyes... zzz")
+
+  local wolves = nf.meadowWolves()
+  local fawnBits = {}
+  for _, f in ipairs(nf.meadowFawns()) do
+    fawnBits[#fawnBits + 1] = f .. " (cuddled " .. S.players[f].cuddled .. "x)"
+  end
+  for _, w in ipairs(wolves) do
+    nf.tell(w, "Night " .. S.round .. ": moonlight on the meadow! Your pack: " .. table.concat(wolves, ", ") .. ".")
+    nf.tell(w, "Fawns in the meadow: " .. table.concat(fawnBits, ", ") .. ".")
+    nf.tell(w, "Tell me 'cuddle <name>' to vote. Other messages are relayed to your pack. You have " .. nf.cfg.nightSeconds .. " seconds.")
+  end
+  say("Night " .. S.round .. " started (" .. nf.cfg.nightSeconds .. "s).")
+  nf.schedule(nf.cfg.nightSeconds, "night")
+end
+
+function nf.resolveNight()
+  local S = nf.S
+  nf.killTimers()
+  local target, counts = nf.tally()
+  if target then
+    local p = S.players[target]
+    p.cuddled = p.cuddled + 1
+    nf.tell(target, pick(cuddleTexts))
+    tellWolves("The pack cuddled " .. target .. "! (Votes: " .. countsText(counts) .. ")")
+    say("Night result: " .. target .. " was cuddled (total " .. p.cuddled .. "x). Votes: " .. countsText(counts))
+  else
+    tellWolves("The night ended with no decision, so nobody was cuddled.")
+    say("Night result: no votes, nobody was cuddled.")
+  end
+  nf.party("Dawn breaks over the meadow! Birds sing, dew sparkles, and the fawns wake up and stretch.")
+  if nf.checkWin() then return end
+  nf.startDay()
+end
+
+function nf.startDay()
+  local S = nf.S
+  S.phase = "day"
+  S.votes = {}
+  nf.party("Day " .. S.round .. ". In the meadow: " .. table.concat(nf.meadowAll(), ", ") .. ".")
+  nf.party("Talk it over! Vote with 'chase <name>' in party chat (your last vote counts). You have " .. math.floor(nf.cfg.daySeconds / 60) .. " minutes.")
+  say("Day " .. S.round .. " started (" .. nf.cfg.daySeconds .. "s).")
+  nf.schedule(nf.cfg.daySeconds, "day")
+end
+
+function nf.resolveDay()
+  local S = nf.S
+  nf.killTimers()
+  local target, counts, tied = nf.tally()
+  if target then
+    local p = S.players[target]
+    p.status = "chased"
+    local msg = "Final votes: " .. countsText(counts) .. "."
+    if tied > 1 then msg = msg .. " It was a tie, so a name was drawn at random!" end
+    nf.party(msg)
+    nf.party(target .. " has been chased out of the meadow! They were a " .. string.upper(p.role) .. ". Please stay quiet from here on.")
+    say("Day result: " .. target .. " (" .. p.role .. ") was chased out.")
+  else
+    nf.party("Nobody made up their mind, so nobody is chased out today!")
+    say("Day result: no votes, nobody was chased out.")
+  end
+  if nf.checkWin() then return end
+  nf.startNight()
+end
+
+function nf.checkWin()
+  if #nf.meadowWolves() == 0 then
+    nf.finish("fawns")
+    return true
+  end
+  local uncuddled = 0
+  for _, f in ipairs(nf.meadowFawns()) do
+    if nf.S.players[f].cuddled == 0 then uncuddled = uncuddled + 1 end
+  end
+  if uncuddled == 0 then
+    nf.finish("wolves")
+    return true
+  end
+  return false
+end
+
+function nf.finish(winner)
+  local S = nf.S
+  nf.killTimers()
+  S.phase = "over"
+  S.held = false
+  if winner == "fawns" then
+    nf.party("The fawns win! Every wolf has been chased out of the meadow. Hooray!")
+  elseif winner == "wolves" then
+    nf.party("The wolves win! Every fawn left in the meadow has been cuddled. Group hug!")
+  else
+    nf.party("The game has ended early. Thanks for playing!")
+  end
+  local wolves = playersWhere(function(_, p) return p.role == "wolf" end)
+  nf.party("The wolves were: " .. table.concat(wolves, ", ") .. ".")
+  say("Game over (" .. tostring(winner or "stopped") .. ").")
+  nf.save()
+end
+
+----------------------------------------------------------------------------
+-- Host game controls
+----------------------------------------------------------------------------
+
+function nf.start()
+  local S = nf.S
+  if S.phase ~= "setup" then say("A game is already running. Use 'nf stop' or 'nf reset'.") return end
+  local n, wolves, fawns = #S.order, 0, 0
+  for _, name in ipairs(S.order) do
+    local role = S.players[name].role
+    if role == "none" then say(name .. " has no role yet. Use 'nf roll' or 'nf role'.") return end
+    if role == "wolf" then wolves = wolves + 1 else fawns = fawns + 1 end
+  end
+  if wolves < 1 or fawns < 1 then say("Need at least one wolf and one fawn.") return end
+  if wolves < 2 or n < 8 then
+    say("Heads up: fewer than 8 players or 2 wolves, so the game may feel small. Starting anyway.")
+  end
+  local pack = {}
+  for _, name in ipairs(S.order) do
+    if S.players[name].role == "wolf" then pack[#pack + 1] = name end
+  end
+  for _, name in ipairs(S.order) do
+    local role = S.players[name].role
+    if role == "wolf" then
+      nf.tell(name, "You are a WOLF! Your pack: " .. table.concat(pack, ", ") .. ". Cuddle every fawn at least once to win, and don't get chased out!")
+    else
+      nf.tell(name, "You are a FAWN! Find the wolves hiding in the meadow and chase them all out. Be careful, though: chasing out the wrong fawn helps the wolves!")
+    end
+  end
+  nf.party("Welcome to New Fawn! " .. n .. " are in the meadow, and " .. wolves .. " of them are secretly wolves. Roles have been sent by tell.")
+  nf.startNight()
+end
+
+function nf.stop()
+  if nf.S.phase == "setup" or nf.S.phase == "over" then say("No game is running.") return end
+  nf.finish(nil)
+end
+
+function nf.skip()
+  local phase = nf.S.phase
+  if phase == "night" then
+    say("Skipping the night.")
+    nf.resolveNight()
+  elseif phase == "day" then
+    say("Skipping the day.")
+    nf.resolveDay()
+  else
+    say("Nothing to skip right now.")
+  end
+end
+
+function nf.reset()
+  nf.killTimers()
+  nf.S = freshState()
+  nf.save()
+  say("Everything reset. Back to setup!")
+end
+
+function nf.status()
+  local S = nf.S
+  local lines = { "Phase: " .. S.phase .. " (round " .. S.round .. ")" .. (S.held and " [HELD]" or "") }
+  if (S.phase == "night" or S.phase == "day") and not S.held then
+    lines[#lines + 1] = "Time left: " .. math.max(0, S.deadline - os.time()) .. "s"
+  end
+  for _, name in ipairs(S.order) do
+    local p = S.players[name]
+    lines[#lines + 1] = string.format("  %-12s %-5s %-7s cuddled %dx", name, p.role, p.status, p.cuddled)
+  end
+  local vparts = {}
+  for voter, target in pairs(S.votes) do vparts[#vparts + 1] = voter .. "->" .. target end
+  table.sort(vparts)
+  lines[#lines + 1] = "Votes: " .. (#vparts > 0 and table.concat(vparts, ", ") or "none")
+  say(table.concat(lines, "\n"))
+end
+
+----------------------------------------------------------------------------
+-- Incoming messages (GMCP)
+----------------------------------------------------------------------------
+
+function nf.onTell(sender, body)
+  local S = nf.S
+  local p = S.players[sender]
+  if not p or p.status ~= "meadow" then return end
+
+  if S.phase ~= "night" then
+    if p.role == "wolf" and S.phase == "day" then
+      nf.tell(sender, "Shh, wolves nap by day. Wait for moonrise!")
+    end
+    return
+  end
+  if p.role ~= "wolf" then
+    nf.tell(sender, "Zzz... the fawns are fast asleep and can't hear you.")
+    return
+  end
+
+  local target = body:lower():match("^%s*cuddle%s+(%a+)%s*$")
+  if target then
+    target = norm(target)
+    local t = S.players[target]
+    if not t or t.status ~= "meadow" or t.role ~= "fawn" then
+      nf.tell(sender, "That isn't a fawn in the meadow. Try again!")
+      return
+    end
+    S.votes[sender] = target
+    nf.save()
+    nf.tell(sender, "Noted! You vote to cuddle " .. target .. ". You can change your vote until dawn.")
+    for _, w in ipairs(nf.meadowWolves()) do
+      if w ~= sender then nf.tell(w, "[Den] " .. sender .. " votes to cuddle " .. target .. ".") end
+    end
+    say(sender .. " (night vote) -> " .. target)
+  else
+    for _, w in ipairs(nf.meadowWolves()) do
+      if w ~= sender then nf.tell(w, "[Den] " .. sender .. ": " .. body) end
+    end
+  end
+end
+
+function nf.onParty(sender, body)
+  local S = nf.S
+  if S.phase ~= "day" then return end
+  local p = S.players[sender]
+  if not p or p.status ~= "meadow" then return end
+
+  local target = body:lower():match("^%s*chase%s+(%a+)%s*$")
+  if not target then return end
+  target = norm(target)
+  local t = S.players[target]
+  if not t or t.status ~= "meadow" or target == sender then
+    nf.tell(sender, "You can't chase that one. Pick someone else who is still in the meadow!")
+    return
+  end
+  S.votes[sender] = target
+  nf.save()
+  say(sender .. " (day vote) -> " .. target)
+end
+
+function nf.onGmcp()
+  local d = gmcp and gmcp.Comm and gmcp.Comm.Channel and gmcp.Comm.Channel.Text
+  if type(d) ~= "table" then return end
+  local sender = d.talker
+  if not sender or sender == "You" then return end
+  sender = norm(sender)
+  local clean = stripAnsi(d.text or "")
+  local channel = d.channel or ""
+
+  if channel == "party" then
+    local body = clean:match('^%(Party%): .-, "(.*)"$')
+    if body then nf.onParty(sender, body) end
+  elseif channel:find("^tell ") then
+    local body = clean:match('^.-tells you, "(.*)"$')
+    if body then nf.onTell(sender, body) end
+  end
+end
+
+if nf.handlerId then killAnonymousEventHandler(nf.handlerId) end
+nf.handlerId = registerAnonymousEventHandler("gmcp.Comm.Channel.Text", nf.onGmcp)
+
+----------------------------------------------------------------------------
+-- Host aliases
+----------------------------------------------------------------------------
+
+for _, id in ipairs(nf.aliasIds or {}) do killAlias(id) end
+nf.aliasIds = {}
+
+local function alias(pattern, code)
+  nf.aliasIds[#nf.aliasIds + 1] = tempAlias(pattern, code)
+end
+
+alias("^nf add (.+)$", [[nf.add(matches[2])]])
+alias("^nf remove (\\w+)$", [[nf.remove(matches[2])]])
+alias("^nf role (\\w+) (wolf|fawn)$", [[nf.setRole(matches[2], matches[3])]])
+alias("^nf roll$", [[nf.roll()]])
+alias("^nf start$", [[nf.start()]])
+alias("^nf stop$", [[nf.stop()]])
+alias("^nf skip$", [[nf.skip()]])
+alias("^nf hold$", [[nf.hold()]])
+alias("^nf resume$", [[nf.resume()]])
+alias("^nf status$", [[nf.status()]])
+alias("^nf reset$", [[nf.reset()]])
+
+----------------------------------------------------------------------------
+-- Load a saved game (if any)
+----------------------------------------------------------------------------
+
+function nf.load()
+  if not io.exists(nf.cfg.savePath) then return end
+  local t = {}
+  table.load(nf.cfg.savePath, t)
+  if not t.phase then return end
+  nf.S = t
+  if t.phase == "night" or t.phase == "day" then
+    t.held = true
+    t.remaining = math.max(15, (t.deadline or 0) - os.time())
+    say("Restored a game in progress (" .. t.phase .. ", round " .. t.round .. "). Timer is held; type 'nf resume' to continue.")
+  end
+end
+
+nf.load()
+say("New Fawn loaded! Type 'nf status' to see the game.")
