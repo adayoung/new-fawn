@@ -19,6 +19,8 @@
 --   nf skip                      resolve the current phase right now
 --   nf hold / nf resume          pause / restart the phase timer
 --   nf status                    show players, roles, cuddles, votes
+--   nf votes                     day only: announce the chase vote counts in
+--                                  party chat, with a little encouragement
 --   nf reset                     wipe everything and go back to setup
 --
 -- Player commands:
@@ -505,6 +507,59 @@ function nf.kick(name, replacement)
   if not nf.checkWin() then nf.status() end
 end
 
+local noVoteQuips = {
+  "Not a single vote yet! The meadow is so quiet you can hear the clover growing. Somebody chase somebody!",
+  "Zero votes! The wolves are having the coziest nap of their lives. Wake up, fawns!",
+  "Crickets... just crickets. Type 'chase <name>' and make the meadow proud!",
+}
+
+local someVoteQuips = {
+  "The suspicion is thick as clover honey! Keep chasing, little fawns!",
+  "Hooves are pointing, tails are twitching... things are getting spicy!",
+  "Ooh, the plot thickens! Changed your mind? Your last vote is the one that counts.",
+  "A wolf somewhere is sweating through their fluff. Keep those votes coming!",
+  "Democracy in the meadow, hoof by hoof! Don't let your vote go to waste.",
+}
+
+local idleQuips = {
+  "Still munching clover instead of voting: ",
+  "Napping on the job (come on, vote!): ",
+  "Haven't picked a name yet (the wolves thank you): ",
+}
+
+-- Report the current day-vote counts in party chat, with encouragement.
+function nf.reportVotes()
+  local S = nf.S
+  if S.phase ~= "day" then say("Vote counts can only be reported during the day.") return end
+
+  local counts, voted = {}, 0
+  for _, target in pairs(S.votes) do
+    counts[target] = (counts[target] or 0) + 1
+    voted = voted + 1
+  end
+
+  if voted == 0 then
+    nf.party(pick(noVoteQuips))
+  else
+    nf.party("Chase votes so far: " .. countsText(counts) .. ".")
+    nf.party(pick(someVoteQuips))
+  end
+
+  local idle = {}
+  for _, name in ipairs(nf.meadowAll()) do
+    if not S.votes[name] then idle[#idle + 1] = name end
+  end
+  if #idle > 0 then
+    nf.party(pick(idleQuips) .. table.concat(idle, ", ") .. ".")
+  end
+
+  if S.held then
+    nf.party("The sun is holding still in the sky for now, so take your time!")
+  else
+    nf.party(math.max(0, S.deadline - os.time()) .. " seconds of daylight left. Type 'chase <name>' to vote!")
+  end
+end
+
 function nf.skip()
   local phase = nf.S.phase
   if phase == "night" then
@@ -647,6 +702,7 @@ alias("^nf skip$", [[nf.skip()]])
 alias("^nf hold$", [[nf.hold()]])
 alias("^nf resume$", [[nf.resume()]])
 alias("^nf status$", [[nf.status()]])
+alias("^nf votes$", [[nf.reportVotes()]])
 alias("^nf reset$", [[nf.reset()]])
 
 ----------------------------------------------------------------------------
