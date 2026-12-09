@@ -474,7 +474,7 @@ function nf.onTell(sender, body)
     return
   end
 
-  local target = body:lower():match("^%s*cuddle%s+(%a+)%s*$")
+  local target = body:lower():match("cuddle%s+(%a+)")
   if target then
     target = norm(target)
     local t = S.players[target]
@@ -502,7 +502,7 @@ function nf.onParty(sender, body)
   local p = S.players[sender]
   if not p or p.status ~= "meadow" then return end
 
-  local target = body:lower():match("^%s*chase%s+(%a+)%s*$")
+  local target = body:lower():match("chase%s+(%a+)")
   if not target then return end
   target = norm(target)
   local t = S.players[target]
