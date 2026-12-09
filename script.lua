@@ -19,6 +19,7 @@
 --   nf skip                      resolve the current phase right now
 --   nf hold / nf resume          pause / restart the phase timer
 --   nf status                    show players, roles, cuddles, votes
+--   nf help                      brief how-to for whoever is hosting
 --   nf votes                     day only: announce the chase vote counts in
 --                                  party chat, with a little encouragement
 --   nf reset                     wipe everything and go back to setup
@@ -460,7 +461,7 @@ function nf.kick(name, replacement)
       end
     end
   elseif p.role == "wolf" and #nf.meadowWolves() == 1 then
-    say(name .. " is the last wolf! Hand the role over with 'nf kick " .. name .. " <other>', or use 'nf stop' to end the game.")
+    say(name .. " is the last wolf! Hand the role over with 'nf kick " .. name .. " [other]', or use 'nf stop' to end the game.")
     return
   end
 
@@ -578,6 +579,42 @@ function nf.reset()
   nf.S = freshState()
   nf.save()
   say("Everything reset. Back to setup!")
+end
+
+-- Brief how-to, shown on the host's own screen (not sent to anyone).
+function nf.help()
+  local function dur(s)
+    if s % 60 == 0 then return math.floor(s / 60) .. " min" end
+    return s .. " sec"
+  end
+  local c = nf.cfg
+  say(table.concat({
+    "NEW FAWN help. The host runs everything from Mudlet and doesn't play.",
+    "",
+    "Starting a game:",
+    "  nf add [name] [name] ...   add everyone who is playing",
+    "  nf roll                    random roles (or: nf role [name] wolf|fawn)",
+    "  nf start                   roles go out by tell and night 1 begins",
+    "  nf remove [name]           take someone out again (setup only)",
+    "",
+    "During the game (nights last " .. dur(c.nightSeconds) .. ", days " .. dur(c.daySeconds) .. "):",
+    "  nf votes                   day: announce the chase votes in party chat",
+    "  nf skip                    end the current night or day right now",
+    "  nf hold / nf resume        pause / restart the timer",
+    "  nf kick [name]             someone left! Add [other] to give their role",
+    "                               to a new player (or to a fawn if a wolf left),",
+    "                               or add 'random' to turn a random fawn into a wolf",
+    "  nf status                  roles, cuddles and votes (spoilers, host eyes only!)",
+    "",
+    "Ending: nf stop ends the game, nf reset wipes everything for a fresh one.",
+    "",
+    "What players do:",
+    "  Night (wolves, by tell to the host): cuddle [name]. Any other tell goes to",
+    "    the rest of the pack as den chat. Fawns sleep through the night.",
+    "  Day (everyone in the meadow, in party chat): chase [name]. The last vote counts.",
+    "",
+    "Wolves win by cuddling every fawn at least once. Fawns win by chasing out every wolf.",
+  }, "\n"))
 end
 
 function nf.status()
@@ -702,6 +739,7 @@ alias("^nf skip$", [[nf.skip()]])
 alias("^nf hold$", [[nf.hold()]])
 alias("^nf resume$", [[nf.resume()]])
 alias("^nf status$", [[nf.status()]])
+alias("^nf help$", [[nf.help()]])
 alias("^nf votes$", [[nf.reportVotes()]])
 alias("^nf reset$", [[nf.reset()]])
 
