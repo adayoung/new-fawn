@@ -8,8 +8,10 @@
 -- Host commands (type them in Mudlet):
 --   nf add <name> [<name> ...]   add players (setup only)
 --   nf remove <name>             remove a player (setup only)
---   nf role <name> wolf|fawn     assign a role manually
+--   nf role <name> wolf|fawn|owl|doe   assign a role manually
 --   nf roll                      auto-assign roles (1 wolf per 4 fawns, min 2)
+--   nf owl on|off                include the optional Owl when rolling
+--   nf doe on|off                include the optional Doe when rolling
 --   nf kick <name>               kick a player out mid-game (their role is gone)
 --   nf kick <name> <other>       kick them and hand their role to <other>:
 --                                  a new player (joins the game), or for a wolf,
@@ -25,7 +27,9 @@
 --   nf reset                     wipe everything and go back to setup
 --
 -- Player commands:
---   night, as a tell to the host:   cuddle <name>   (anything else = den chat)
+--   night, as a tell to the host:   cuddle <name>   (wolves; anything else = den chat)
+--                                   watch <name>    (the Owl)
+--                                   protect <name>  (the Doe)
 --   day, in party chat:             chase <name>
 -- ============================================================================
 
@@ -38,6 +42,8 @@ nf.cfg = {
   dayWarning = 60,     -- warn this many seconds before day ends
   partySay = "pt ",    -- command prefix for speaking in party chat (adjust if yours differs)
   savePath = getMudletHomeDir() .. "/newfawn_state.lua",
+  owl = false,         -- optional roles: "nf owl on" / "nf doe on" include them in "nf roll"
+  doe = false,
 }
 
 math.randomseed(os.time())
@@ -54,8 +60,10 @@ local function freshState()
     remaining = 0,
     deadline = 0,
     order = {},        -- player names in join order
-    players = {},      -- [name] = { role = "wolf"|"fawn"|"none", status = "meadow"|"chased", cuddled = 0 }
+    players = {},      -- [name] = { role = "wolf"|"fawn"|"owl"|"doe"|"none", status = "meadow"|"chased", cuddled = 0, selfUsed = false }
     votes = {},        -- [voter] = target (the last vote wins)
+    owlPick = nil,     -- who the Owl is watching tonight (last pick wins)
+    doePick = nil,     -- who the Doe is protecting tonight (last pick wins)
   }
 end
 
@@ -112,12 +120,29 @@ function nf.meadowWolves()
   return playersWhere(function(_, p) return p.status == "meadow" and p.role == "wolf" end)
 end
 
+-- Everyone on the fawns' side still in the meadow: plain fawns, the Owl and the Doe
 function nf.meadowFawns()
-  return playersWhere(function(_, p) return p.status == "meadow" and p.role == "fawn" end)
+  return playersWhere(function(_, p)
+    return p.status == "meadow" and (p.role == "fawn" or p.role == "owl" or p.role == "doe")
+  end)
+end
+
+-- The player (if any) holding an optional role who is still in the meadow
+function nf.findRole(role)
+  local found = playersWhere(function(_, p) return p.status == "meadow" and p.role == role end)
+  return found[1]
 end
 
 local function tellWolves(msg)
   for _, w in ipairs(nf.meadowWolves()) do nf.tell(w, msg) end
+end
+
+-- Wolves, the Owl and the Doe: everyone who acts at night
+local function tellNightActors(msg)
+  tellWolves(msg)
+  local owl, doe = nf.findRole("owl"), nf.findRole("doe")
+  if owl then nf.tell(owl, msg) end
+  if doe then nf.tell(doe, msg) end
 end
 
 ----------------------------------------------------------------------------
@@ -159,10 +184,18 @@ function nf.setRole(name, role)
   name = norm(name)
   role = tostring(role):lower()
   if not S.players[name] then say(name .. " isn't in the game.") return end
-  if role ~= "wolf" and role ~= "fawn" then say("Role must be wolf or fawn.") return end
+  if role ~= "wolf" and role ~= "fawn" and role ~= "owl" and role ~= "doe" then
+    say("Role must be wolf, fawn, owl or doe.")
+    return
+  end
   S.players[name].role = role
-  say(name .. " is now a " .. role .. ".")
+  say(name .. " is now " .. ((role == "owl") and "the owl" or (role == "doe") and "the doe" or ("a " .. role)) .. ".")
   nf.save()
+end
+
+function nf.toggle(role, on)
+  nf.cfg[role] = on
+  say("The " .. role .. " is switched " .. (on and "on" or "off") .. " for the next 'nf roll'.")
 end
 
 function nf.roll()
@@ -178,10 +211,22 @@ function nf.roll()
     local j = math.random(i)
     pool[i], pool[j] = pool[j], pool[i]
   end
+  -- The Owl and the Doe come out of the fawns' side
+  local extras = {}
+  if nf.cfg.owl then extras[#extras + 1] = "owl" end
+  if nf.cfg.doe then extras[#extras + 1] = "doe" end
+  if n - wolves < #extras then say("Not enough players for the optional roles yet.") return end
   for i, name in ipairs(pool) do
-    S.players[name].role = (i <= wolves) and "wolf" or "fawn"
+    local role = "fawn"
+    if i <= wolves then
+      role = "wolf"
+    elseif extras[i - wolves] then
+      role = extras[i - wolves]
+    end
+    S.players[name].role = role
   end
-  say("Rolled roles for " .. n .. " players: " .. wolves .. " wolves, " .. (n - wolves) .. " fawns.")
+  local note = (#extras > 0) and (", including the " .. table.concat(extras, " and the ")) or ""
+  say("Rolled roles for " .. n .. " players: " .. wolves .. " wolves, " .. (n - wolves) .. " on the fawns' side" .. note .. ".")
   nf.status()
   nf.save()
 end
@@ -248,7 +293,7 @@ end
 function nf.onWarning(kind, secs)
   if nf.S.phase ~= kind or nf.S.held then return end
   if kind == "night" then
-    tellWolves("Only " .. secs .. " seconds of moonlight left! Cast your cuddle votes!")
+    tellNightActors("Only " .. secs .. " seconds of moonlight left! Make your night choices!")
   else
     nf.party(secs .. " seconds left to chase! No votes means nobody goes.")
   end
@@ -284,11 +329,30 @@ local cuddleTexts = {
   "A shadow slipped through the meadow and wrapped you in a big, cozy wolf cuddle. Aww! You were cuddled, and you may share that tomorrow or not.",
 }
 
+local owlFawnText = "This one is a sweet Fawn."
+local owlWolfText = "This one is a sneaky Wolf."
+
+local doeTexts = {
+  "Sweet dreams, gentle Doe. Your friend slept soundly under your watchful eye.",
+  "You kept a soft, quiet vigil all night long. Your friend is cozy and safe, whatever came creeping.",
+}
+
+local doeRestText = "Sweet dreams, gentle Doe. You rested in the quiet meadow tonight."
+
+local blockedText = "The wolves came creeping, but the meadow stayed cozy tonight."
+
+local roleIntros = {
+  owl = "You are the OWL! Each night, tell me 'watch <name>' to quietly watch one friend. I'll whisper back whether they are a sweet Fawn or a sneaky Wolf. Share what you learn, or keep it to yourself: that's up to you!",
+  doe = "You are the DOE! Each night, tell me 'protect <name>' to keep one friend safe from cuddles. You may tuck yourself in once per game. You'll get a tell from me every night.",
+}
+
 function nf.startNight()
   local S = nf.S
   S.phase = "night"
   S.round = S.round + 1
   S.votes = {}
+  S.owlPick = nil
+  S.doePick = nil
   nf.party("Night " .. S.round .. " falls over the meadow. The fawns curl up and close their sleepy eyes... zzz")
 
   local wolves = nf.meadowWolves()
@@ -301,6 +365,16 @@ function nf.startNight()
     nf.tell(w, "Fawns in the meadow: " .. table.concat(fawnBits, ", ") .. ".")
     nf.tell(w, "Tell me 'cuddle <name>' to vote. Other messages are relayed to your pack. You have " .. nf.cfg.nightSeconds .. " seconds.")
   end
+
+  local everyone = table.concat(nf.meadowAll(), ", ")
+  local owl, doe = nf.findRole("owl"), nf.findRole("doe")
+  if owl then
+    nf.tell(owl, "Night " .. S.round .. ": tell me 'watch <name>' to watch a friend. In the meadow: " .. everyone .. ". You have " .. nf.cfg.nightSeconds .. " seconds.")
+  end
+  if doe then
+    local tuck = S.players[doe].selfUsed and " (you have already tucked yourself in this game)" or " (you may tuck yourself in once)"
+    nf.tell(doe, "Night " .. S.round .. ": tell me 'protect <name>' to keep a friend safe" .. tuck .. ". In the meadow: " .. everyone .. ". You have " .. nf.cfg.nightSeconds .. " seconds.")
+  end
   say("Night " .. S.round .. " started (" .. nf.cfg.nightSeconds .. "s).")
   nf.schedule(nf.cfg.nightSeconds, "night")
 end
@@ -309,7 +383,34 @@ function nf.resolveNight()
   local S = nf.S
   nf.killTimers()
   local target, counts = nf.tally()
-  if target then
+
+  -- The Owl learns the true nature of the friend she watched
+  local owl = nf.findRole("owl")
+  if owl and S.owlPick then
+    local watched = S.players[S.owlPick]
+    if watched and watched.status == "meadow" then
+      nf.tell(owl, (watched.role == "wolf") and owlWolfText or owlFawnText)
+      say("Owl " .. owl .. " watched " .. S.owlPick .. " (" .. watched.role .. ").")
+    end
+  end
+
+  -- The Doe always gets a friendly tell; her pick only matters if it is the wolves' target
+  local doe = nf.findRole("doe")
+  local blocked = false
+  if doe then
+    if S.doePick then
+      if S.doePick == doe then S.players[doe].selfUsed = true end
+      blocked = (target ~= nil and S.doePick == target)
+      nf.tell(doe, pick(doeTexts))
+    else
+      nf.tell(doe, doeRestText)
+    end
+  end
+
+  if target and blocked then
+    tellWolves("The pack crept toward " .. target .. ", but the meadow stayed cozy! Nobody was cuddled. (Votes: " .. countsText(counts) .. ")")
+    say("Night result: " .. target .. " was protected by the Doe, nobody was cuddled. Votes: " .. countsText(counts))
+  elseif target then
     local p = S.players[target]
     p.cuddled = p.cuddled + 1
     nf.tell(target, pick(cuddleTexts))
@@ -320,6 +421,7 @@ function nf.resolveNight()
     say("Night result: no votes, nobody was cuddled.")
   end
   nf.party("Dawn breaks over the meadow! Birds sing, dew sparkles, and the fawns wake up and stretch.")
+  if blocked then nf.party(blockedText) end
   if nf.checkWin() then return end
   nf.startDay()
 end
@@ -344,7 +446,8 @@ function nf.resolveDay()
     local msg = "Final votes: " .. countsText(counts) .. "."
     if tied > 1 then msg = msg .. " It was a tie, so a name was drawn at random!" end
     nf.party(msg)
-    nf.party(target .. " has been chased out of the meadow! They were a " .. string.upper(p.role) .. ". Please stay quiet from here on.")
+    local revealed = { wolf = "a WOLF", fawn = "a FAWN", owl = "the OWL", doe = "the DOE" }
+    nf.party(target .. " has been chased out of the meadow! They were " .. (revealed[p.role] or ("a " .. string.upper(p.role))) .. ". Please stay quiet from here on.")
     say("Day result: " .. target .. " (" .. p.role .. ") was chased out.")
   else
     nf.party("Nobody made up their mind, so nobody is chased out today!")
@@ -395,13 +498,16 @@ end
 function nf.start()
   local S = nf.S
   if S.phase ~= "setup" then say("A game is already running. Use 'nf stop' or 'nf reset'.") return end
-  local n, wolves, fawns = #S.order, 0, 0
+  local n, wolves, fawns, owls, does = #S.order, 0, 0, 0, 0
   for _, name in ipairs(S.order) do
     local role = S.players[name].role
     if role == "none" then say(name .. " has no role yet. Use 'nf roll' or 'nf role'.") return end
     if role == "wolf" then wolves = wolves + 1 else fawns = fawns + 1 end
+    if role == "owl" then owls = owls + 1 elseif role == "doe" then does = does + 1 end
   end
   if wolves < 1 or fawns < 1 then say("Need at least one wolf and one fawn.") return end
+  if owls > 1 or does > 1 then say("There can be at most one Owl and one Doe.") return end
+  if does == 1 and wolves < 2 then say("The Doe needs at least 2 wolves in the game.") return end
   if wolves < 2 or n < 8 then
     say("Heads up: fewer than 8 players or 2 wolves, so the game may feel small. Starting anyway.")
   end
@@ -413,6 +519,8 @@ function nf.start()
     local role = S.players[name].role
     if role == "wolf" then
       nf.tell(name, "You are a WOLF! Your pack: " .. table.concat(pack, ", ") .. ". Cuddle every fawn at least once to win, and don't get chased out!")
+    elseif roleIntros[role] then
+      nf.tell(name, roleIntros[role] .. " You win with the fawns by chasing out every wolf.")
     else
       nf.tell(name, "You are a FAWN! Find the wolves hiding in the meadow and chase them all out. Be careful, though: chasing out the wrong fawn helps the wolves!")
     end
@@ -443,7 +551,8 @@ function nf.kick(name, replacement)
   local newName, isNew
   if replacement then
     if tostring(replacement):lower() == "random" then
-      local fawns = nf.meadowFawns()
+      -- only plain fawns can turn into wolves; the Owl and the Doe keep their roles
+      local fawns = playersWhere(function(_, q) return q.status == "meadow" and q.role == "fawn" end)
       if p.role ~= "wolf" then say("'random' only works when kicking a wolf.") return end
       if #fawns < 2 then say("Not enough fawns to turn one into a wolf.") return end
       newName = pick(fawns)
@@ -473,12 +582,15 @@ function nf.kick(name, replacement)
   for voter, target in pairs(S.votes) do
     if target == name then S.votes[voter] = nil end
   end
+  -- ...and the Owl's and Doe's picks too (a replacement starts fresh)
+  if role == "owl" or S.owlPick == name then S.owlPick = nil end
+  if role == "doe" or S.doePick == name then S.doePick = nil end
 
   nf.party(name .. " has left the meadow.")
 
   if newName then
     if isNew then
-      S.players[newName] = { role = role, status = "meadow", cuddled = (role == "fawn") and p.cuddled or 0 }
+      S.players[newName] = { role = role, status = "meadow", cuddled = (role ~= "wolf") and p.cuddled or 0, selfUsed = p.selfUsed or false }
       S.order[#S.order + 1] = newName
       nf.party(newName .. " has joined the meadow in their place!")
     else
@@ -494,6 +606,11 @@ function nf.kick(name, replacement)
       end
       for _, w in ipairs(pack) do
         if w ~= newName then nf.tell(w, "[Den] " .. name .. " left the pack, and " .. newName .. " is a wolf now!") end
+      end
+    elseif roleIntros[role] then
+      nf.tell(newName, "You are now " .. roleIntros[role]:gsub("^You are ", "") .. " You've been cuddled " .. S.players[newName].cuddled .. "x so far.")
+      if S.phase == "night" then
+        nf.tell(newName, "It's night: send your choice now, you still have time before dawn.")
       end
     else
       nf.tell(newName, "You are now a FAWN! Find the wolves hiding in the meadow and chase them all out. You've been cuddled " .. S.players[newName].cuddled .. "x so far.")
@@ -593,7 +710,8 @@ function nf.help()
     "",
     "Starting a game:",
     "  nf add [name] [name] ...   add everyone who is playing",
-    "  nf roll                    random roles (or: nf role [name] wolf|fawn)",
+    "  nf roll                    random roles (or: nf role [name] wolf|fawn|owl|doe)",
+    "  nf owl on|off, nf doe on|off   optional night roles, used by the next nf roll",
     "  nf start                   roles go out by tell and night 1 begins",
     "  nf remove [name]           take someone out again (setup only)",
     "",
@@ -611,6 +729,8 @@ function nf.help()
     "What players do:",
     "  Night (wolves, by tell to the host): cuddle [name]. Any other tell goes to",
     "    the rest of the pack as den chat. Fawns sleep through the night.",
+    "  Night (Owl): watch [name], she hears if they are a Fawn or a Wolf.",
+    "  Night (Doe): protect [name], blocks a cuddle on that friend. Herself only once.",
     "  Day (everyone in the meadow, in party chat): chase [name]. The last vote counts.",
     "",
     "Wolves win by cuddling every fawn at least once. Fawns win by chasing out every wolf.",
@@ -631,12 +751,65 @@ function nf.status()
   for voter, target in pairs(S.votes) do vparts[#vparts + 1] = voter .. "->" .. target end
   table.sort(vparts)
   lines[#lines + 1] = "Votes: " .. (#vparts > 0 and table.concat(vparts, ", ") or "none")
+  if S.phase == "night" then
+    if nf.findRole("owl") then lines[#lines + 1] = "Owl is watching: " .. (S.owlPick or "nobody yet") end
+    if nf.findRole("doe") then lines[#lines + 1] = "Doe is protecting: " .. (S.doePick or "nobody yet") end
+  end
   say(table.concat(lines, "\n"))
 end
 
 ----------------------------------------------------------------------------
 -- Incoming messages (GMCP)
 ----------------------------------------------------------------------------
+
+-- The Owl: "watch <name>" picks who to watch tonight (the last pick wins)
+function nf.onOwlTell(sender, body)
+  local S = nf.S
+  local target = body:lower():match("watch%s+(%a+)")
+  if not target then
+    nf.tell(sender, "Tell me 'watch <name>' to quietly watch one friend tonight.")
+    return
+  end
+  target = norm(target)
+  local t = S.players[target]
+  if not t or t.status ~= "meadow" then
+    nf.tell(sender, "I don't see that friend in the meadow. Try again!")
+    return
+  end
+  if target == sender then
+    nf.tell(sender, "A wise Owl watches others. Please pick someone else.")
+    return
+  end
+  S.owlPick = target
+  nf.save()
+  nf.tell(sender, "Noted! You will watch " .. target .. " tonight. You can change your mind until dawn.")
+  say(sender .. " (owl) -> " .. target)
+end
+
+-- The Doe: "protect <name>" picks who to protect tonight (the last pick wins).
+-- She may protect herself only once per game, and the same friend on any nights.
+function nf.onDoeTell(sender, body)
+  local S = nf.S
+  local target = body:lower():match("protect%s+(%a+)")
+  if not target then
+    nf.tell(sender, "Tell me 'protect <name>' to keep one friend safe tonight.")
+    return
+  end
+  target = norm(target)
+  local t = S.players[target]
+  if not t or t.status ~= "meadow" then
+    nf.tell(sender, "I don't see that friend in the meadow. Try again!")
+    return
+  end
+  if target == sender and S.players[sender].selfUsed then
+    nf.tell(sender, "You have already tucked yourself in once. Please pick someone else.")
+    return
+  end
+  S.doePick = target
+  nf.save()
+  nf.tell(sender, "Noted! You will protect " .. target .. " tonight. You can change your mind until dawn.")
+  say(sender .. " (doe) -> " .. target)
+end
 
 function nf.onTell(sender, body)
   local S = nf.S
@@ -649,6 +822,8 @@ function nf.onTell(sender, body)
     end
     return
   end
+  if p.role == "owl" then nf.onOwlTell(sender, body) return end
+  if p.role == "doe" then nf.onDoeTell(sender, body) return end
   if p.role ~= "wolf" then
     nf.tell(sender, "Zzz... the fawns are fast asleep and can't hear you.")
     return
@@ -658,7 +833,7 @@ function nf.onTell(sender, body)
   if target then
     target = norm(target)
     local t = S.players[target]
-    if not t or t.status ~= "meadow" or t.role ~= "fawn" then
+    if not t or t.status ~= "meadow" or t.role == "wolf" then
       nf.tell(sender, "That isn't a fawn in the meadow. Try again!")
       return
     end
@@ -729,7 +904,9 @@ end
 
 alias("^nf add (.+)$", [[nf.add(matches[2])]])
 alias("^nf remove (\\w+)$", [[nf.remove(matches[2])]])
-alias("^nf role (\\w+) (wolf|fawn)$", [[nf.setRole(matches[2], matches[3])]])
+alias("^nf role (\\w+) (wolf|fawn|owl|doe)$", [[nf.setRole(matches[2], matches[3])]])
+alias("^nf owl (on|off)$", [[nf.toggle("owl", matches[2] == "on")]])
+alias("^nf doe (on|off)$", [[nf.toggle("doe", matches[2] == "on")]])
 alias("^nf roll$", [[nf.roll()]])
 alias("^nf kick (\\w+)$", [[nf.kick(matches[2])]])
 alias("^nf kick (\\w+) (\\w+)$", [[nf.kick(matches[2], matches[3])]])
