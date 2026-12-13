@@ -28,7 +28,13 @@ Nobody gets hurt in the meadow. The wolves sneak around at night to give fawns *
 
 The host runs everything from Mudlet and doesn't play. 🎀
 
-1. In Mudlet, open the Script Editor, add a new Script, paste in [`script.lua`](script.lua) and save. Saving again reloads it safely.
+1. Download `NewFawn.mpackage` from the [latest release](https://github.com/adayoung/new-fawn/releases/latest) and drop it onto Mudlet, or use Mudlet's Package Manager to install it. The game and the leaderboard come together. 🎁 You can also install it from the Mudlet command line:
+
+   ```
+   lua installPackage("https://github.com/adayoung/new-fawn/releases/latest/download/NewFawn.mpackage")
+   ```
+
+   Prefer to tinker? Skip the package: in the Script Editor, add a new Script, paste in [`script.lua`](script.lua) and save (and [`stats.lua`](stats.lua) as a second one for the leaderboard). Saving again reloads it safely. If you pasted the scripts in by hand before, delete those first so you don't end up with two copies.
 2. Make sure GMCP is on (Achaea sends it by default).
 3. If your party chat command isn't `pt`, change `partySay` at the top of the script.
 4. Then:
@@ -44,7 +50,7 @@ Along the way, `nf votes` shares the current chase votes, `nf skip` ends a phase
 
 ## Leaderboard 🏆
 
-Want bragging rights? Add [`stats.lua`](stats.lua) as a second script in Mudlet, next to the first one. 🎀
+Want bragging rights? It comes with the package, nothing extra to set up. 🎀 (If you pasted the game in by hand, add [`stats.lua`](stats.lua) as a second script next to the first one.)
 
 - Every game gets a cozy three-word name, like "Dewy Clover Burrow".
 - When a game ends, everyone's result is saved: their name, role, and whether their side won.
@@ -57,5 +63,6 @@ Games ended early with `nf stop` aren't counted. If you change the rules, change
 
 - 📖 [`DESIGN.md`](DESIGN.md) has the full rules, the order the night resolves in, every host command, the messages players see, and how the leaderboard keeps score.
 - 🌱 The script saves its state as it goes, so a reloaded game comes back with its timer held until you type `nf resume`.
+- 📦 `./build.sh` builds `NewFawn.mpackage` from `script.lua` and `stats.lua`. To make a release, push a tag like `v1.0.0` and GitHub Actions builds the package and attaches it to a release (a tag with a dash, like `v1.1.0-rc1`, becomes a pre-release). Every pull request builds the package too, and you can download it from the run's artifacts to try it out.
 
 Happy cuddling, little fawns! 🌸
