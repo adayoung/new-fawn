@@ -25,6 +25,11 @@
 --                                  party chat, with a little encouragement
 --   nf reset                     wipe everything and go back to setup
 --
+-- Leaderboard (optional: paste stats.lua in as a second script):
+--   nf board                     show the leaderboard on your own screen
+--   nf board party               post the leaderboard in party chat
+--   nf stats <name>              show one player's record
+--
 -- Player commands:
 --   night, as a tell to the host:   cuddle <name>   (wolves; anything else = den chat)
 --                                   protect <name>  (the Doe)
@@ -93,6 +98,14 @@ end
 
 local function pick(list)
   return list[math.random(#list)]
+end
+
+-- Calls into the optional leaderboard (stats.lua), if it is installed. A hiccup
+-- there must never break a game, so errors are shown to the host and skipped.
+local function statsHook(fn, ...)
+  if not (nf.stats and nf.stats[fn]) then return end
+  local ok, err = pcall(nf.stats[fn], ...)
+  if not ok then say("Leaderboard hiccup in " .. fn .. ": " .. tostring(err)) end
 end
 
 ----------------------------------------------------------------------------
@@ -463,6 +476,7 @@ function nf.finish(winner)
   end
   local wolves = playersWhere(function(_, p) return p.role == "wolf" end)
   nf.party("The wolves were: " .. table.concat(wolves, ", ") .. ".")
+  statsHook("onFinish", winner)
   say("Game over (" .. tostring(winner or "stopped") .. ").")
   nf.save()
 end
@@ -502,6 +516,7 @@ function nf.start()
     end
   end
   nf.party("Welcome to New Fawn! " .. n .. " are in the meadow, and " .. wolves .. " of them are secretly wolves. Roles have been sent by tell.")
+  statsHook("onStart")
   nf.startNight()
 end
 
@@ -700,6 +715,12 @@ function nf.help()
     "  nf status                  roles, cuddles and votes (spoilers, host eyes only!)",
     "",
     "Ending: nf stop ends the game, nf reset wipes everything for a fresh one.",
+    "",
+    "Leaderboard (only if stats.lua is installed; finished games are scored,",
+    "games ended with nf stop are not):",
+    "  nf board                   show the leaderboard on your own screen",
+    "  nf board party             post it in party chat",
+    "  nf stats [name]            one player's record",
     "",
     "What players do:",
     "  Night (wolves, by tell to the host): cuddle [name]. Any other tell goes to",

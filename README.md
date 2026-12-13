@@ -42,9 +42,20 @@ nf start                              roles go out by tell, night 1 begins
 
 Along the way, `nf votes` shares the current chase votes, `nf skip` ends a phase early, `nf hold` and `nf resume` pause the timer, and `nf kick` handles a player who leaves. `nf help` lists everything, and `nf stop` ends the game.
 
+## Leaderboard 🏆
+
+Want bragging rights? Add [`stats.lua`](stats.lua) as a second script in Mudlet, next to the first one. 🎀
+
+- Every game gets a cozy three-word name, like "Dewy Clover Burrow".
+- When a game ends, everyone's result is saved: their name, role, and whether their side won.
+- The host shares a little leaderboard in party chat, and each player gets a private tell with their own record. Hot streaks and meadow regulars get a shout-out. 🔥
+- `nf board` shows it to you, `nf board party` shares it with everyone, and `nf stats <name>` shows one player's record.
+
+Games ended early with `nf stop` aren't counted. If you change the rules, change `nf.stats.cfg.ruleset` so the boards don't mix results from different rules. The details are in `DESIGN.md`.
+
 ## More
 
-- 📖 [`DESIGN.md`](DESIGN.md) has the full rules, the order the night resolves in, every host command, and the messages players see.
+- 📖 [`DESIGN.md`](DESIGN.md) has the full rules, the order the night resolves in, every host command, the messages players see, and how the leaderboard keeps score.
 - 🌱 The script saves its state as it goes, so a reloaded game comes back with its timer held until you type `nf resume`.
 
 Happy cuddling, little fawns! 🌸

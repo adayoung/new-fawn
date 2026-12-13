@@ -115,7 +115,61 @@ The host runs the game from Mudlet with these aliases.
 | `nf status` | Shows phase, time left, roles, cuddles and votes to the host only |
 | `nf reset` | Wipes everything and returns to setup |
 | `nf help` | Shows a short how-to to the host |
+| `nf board` | Leaderboard add-on: shows the leaderboard to the host only |
+| `nf board party` | Leaderboard add-on: posts the leaderboard in party chat |
+| `nf stats <name>` | Leaderboard add-on: shows one player's record to the host only |
 
 Auto-roll gives about 1 wolf per 5 players, rounded to the nearest whole number, with at least 2 wolves. The Doe, when switched on, is taken from the fawns' side. The script saves its state after every change and restores a saved game, with the timer held until `nf resume`, when it is reloaded.
 
 `nf start` refuses to begin if a player has no role, there is no wolf or no fawn-side player, there is more than one Doe, or a Doe is in a game with fewer than 2 wolves. Day votes count only for players still in the meadow, and nobody may vote for themselves.
+
+## Leaderboard (optional add-on)
+
+`stats.lua` is a second Mudlet script that keeps score. Without it the game plays exactly the same, and `script.lua` only calls into it when it is installed. A mistake in the add-on is shown to the host and skipped, so it can never break a game.
+
+### What is recorded
+
+When a game ends in a win for one side, one row per player is appended to a Mudlet database (`Database_newfawn.db`, sheet `results`). Nothing is stored as a rate: every stat is worked out from the rows, so the way players are ranked can change without losing any history.
+
+| Column | Meaning |
+| --- | --- |
+| `ts` | When the game ended, as UTC epoch seconds. The same for everyone in the game. |
+| `name` | The character name, capitalized the way the game stores it. |
+| `game` | The three-word name the game was given at the start, such as "Dewy Clover Burrow". |
+| `role` | `fawn`, `wolf` or `doe`. |
+| `win` | 1 if the player's side won, otherwise 0. |
+| `host` | The character that ran the game. Defaults to the character name Achaea sends by GMCP. |
+| `ruleset` | A label for the rules in play. Defaults to `standard`. |
+| `rowkey` | `host|ts|name`. It is unique, so a result already recorded is skipped. |
+
+Who counts:
+
+- Only games that end in a win are recorded. A game ended with `nf stop` is not.
+- Everyone still in the game at the end is recorded, whether they are in the meadow or were chased out. A chased-out fawn shares in their side's result.
+- Kicked players are left out.
+- A fawn turned into a wolf, or a replacement who joined late, counts under the role they hold at the end.
+- The Doe is on the fawns' side, so she wins and loses with the fawns.
+
+Game names are three random words (a soft word, a nature word and a cozy place) that the script checks against the database, so a name is not reused on the same host.
+
+### What players see
+
+At the end of a recorded game the host posts a short board in party chat, and each player gets a private tell with their own result and record.
+
+- **Boards.** One for the fawns' side (plain fawns and the Doe together) and one for wolves, three names each, shown as wins/games.
+- **Who is listed.** A player needs at least 3 games on a side to appear on that side's board.
+- **Ranking.** Names are ranked by a smoothed score, `(wins + 2) / (games + 4)`, so a lucky 3 for 3 does not beat a long record. Ties go to more games, then to the name.
+- **Shout-outs.** The "meadow regular" (most games) and anyone on a "hot streak" of 3 or more wins in a row, when there is one.
+- **Personal tell.** The player's result in that game, their record per side, and their winning streak if they have one.
+
+### Rulesets
+
+Wolf win rates depend on the wolf-to-fawn ratio, and the community is free to change the rules, so rows carry a `ruleset` label and the boards count only rows with the host's current label. Anyone who changes the ratio, the roles or the timings should change `nf.stats.cfg.ruleset` too, which starts a fresh board for the new rules. The old rows stay in the database.
+
+### Settings
+
+These live in `nf.stats.cfg` at the top of `stats.lua` and survive a re-save: `ruleset`, `host`, `minGames` (3), `boardSize` (3), `priorWins` and `priorGames` (2 and 4), and `streakMin` (3).
+
+### Sharing results later
+
+Every row names its host and the time the game ended, and its key is unique, so logs from different hosts can later be merged into one central board without double counting. Results are reported by whoever hosted the game, so a central board would need some way to tell trusted hosts from the rest.
