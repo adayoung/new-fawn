@@ -24,6 +24,9 @@
 --   nf board          show the leaderboard on your own screen
 --   nf board party    post the leaderboard in party chat
 --   nf stats <name>   show one player's record on your own screen
+--   nf export         pick a folder; every result is saved there as a Lua table file
+--   nf import         pick an export file; results you don't already have are added
+--                     (nf export <folder> and nf import <file> skip the dialog)
 -- ============================================================================
 
 nf = nf or {}
@@ -388,6 +391,136 @@ function st.showPlayer(name)
   say(name .. ": " .. recordText(a) .. "; current streak " .. a.streak .. ", best streak " .. a.best .. ".")
 end
 
+----------------------------------------------------------------------------
+-- Export and import
+----------------------------------------------------------------------------
+-- The export is a Lua table saved with table.save: a small header plus every
+-- row in the results sheet (all rulesets, so nothing is lost). Importing adds
+-- the rows back one by one. A row whose rowkey is already in the database is
+-- skipped (see _violations in st.init), so importing the same file twice, or
+-- two hosts' files that overlap, never double counts anything.
+
+st.exportFormat = "newfawn-results"
+st.exportVersion = 1
+st.columns = { "ts", "name", "game", "role", "win", "host", "ruleset", "rowkey" }
+
+-- Mudlet's invokeFileDialog(true, title) picks a FILE and (false, title) picks a
+-- FOLDER; either way it returns "" when the dialog is cancelled. A path typed
+-- after the command skips the dialog.
+local function chooseFile(title)
+  return invokeFileDialog(true, title)
+end
+
+local function chooseFolder(title)
+  return invokeFileDialog(false, title)
+end
+
+-- Every recorded result, oldest first, with only the real columns (no _row_id).
+function st.allRows()
+  local sheet = st.db().results
+  local out = {}
+  for _, row in ipairs(db:fetch(sheet, nil, { sheet.ts }) or {}) do
+    local clean = {}
+    for _, col in ipairs(st.columns) do clean[col] = row[col] end
+    out[#out + 1] = clean
+  end
+  return out
+end
+
+function st.export(folder)
+  if not folder or folder == "" then
+    folder = chooseFolder("Choose a folder to save your New Fawn results in")
+  end
+  if not folder or folder == "" then
+    say("Export cancelled.")
+    return
+  end
+  folder = folder:gsub("[/\\]+$", "")
+
+  local rows = st.allRows()
+  if #rows == 0 then
+    say("There are no results to export yet.")
+    return
+  end
+
+  local path = string.format("%s/newfawn-results-%s.lua", folder, os.date("%Y%m%d-%H%M%S"))
+  local data = {
+    format = st.exportFormat,
+    version = st.exportVersion,
+    exported = os.time(),
+    host = st.host(),
+    rows = rows,
+  }
+  local ok, err = pcall(table.save, path, data)
+  if not ok then
+    say("Couldn't write " .. path .. ": " .. tostring(err))
+    return
+  end
+  say("Exported " .. #rows .. " results to " .. path)
+end
+
+-- A row is only imported if it has every column, with sensible values.
+local function validRow(row)
+  if type(row) ~= "table" then return false end
+  local win = tonumber(row.win)
+  if tonumber(row.ts) == nil or (win ~= 0 and win ~= 1) then return false end
+  for _, col in ipairs({ "name", "game", "role", "host", "ruleset", "rowkey" }) do
+    if type(row[col]) ~= "string" or row[col] == "" then return false end
+  end
+  return row.role == "fawn" or row.role == "wolf" or row.role == "doe"
+end
+
+local function countRows()
+  return #(db:fetch(st.db().results) or {})
+end
+
+function st.import(path)
+  if not path or path == "" then
+    path = chooseFile("Choose a New Fawn results file to import")
+  end
+  if not path or path == "" then
+    say("Import cancelled.")
+    return
+  end
+
+  local data = {}
+  local ok, err = pcall(table.load, path, data)
+  if not ok then
+    say("Couldn't read " .. path .. ": " .. tostring(err))
+    return
+  end
+  if data.format ~= st.exportFormat or type(data.rows) ~= "table" then
+    say("That file doesn't look like a New Fawn export, so nothing was imported.")
+    return
+  end
+  if type(data.version) ~= "number" or data.version > st.exportVersion then
+    say("That export is from a newer version of New Fawn. Update the script and try again.")
+    return
+  end
+
+  local sheet = st.db().results
+  local before = countRows()
+  local valid, invalid, failed = 0, 0, 0
+  for _, row in ipairs(data.rows) do
+    if validRow(row) then
+      local clean = {}
+      for _, col in ipairs(st.columns) do clean[col] = row[col] end
+      clean.ts, clean.win = tonumber(clean.ts), tonumber(clean.win)
+      valid = valid + 1
+      if not pcall(db.add, db, sheet, clean) then failed = failed + 1 end
+    else
+      invalid = invalid + 1
+    end
+  end
+
+  local added = countRows() - before
+  local msg = "Imported " .. added .. " new results from " .. path
+    .. " (" .. math.max(0, valid - failed - added) .. " were already here"
+  if invalid > 0 then msg = msg .. ", " .. invalid .. " had missing or odd values and were skipped" end
+  if failed > 0 then msg = msg .. ", " .. failed .. " couldn't be saved" end
+  say(msg .. ").")
+end
+
 for _, id in ipairs(st.aliasIds or {}) do killAlias(id) end
 st.aliasIds = {}
 
@@ -398,6 +531,10 @@ end
 alias("^nf board$", [[nf.stats.showBoard(false)]])
 alias("^nf board party$", [[nf.stats.showBoard(true)]])
 alias("^nf stats (\\w+)$", [[nf.stats.showPlayer(matches[2])]])
+alias("^nf export$", [[nf.stats.export()]])
+alias("^nf export (.+)$", [[nf.stats.export(matches[2])]])
+alias("^nf import$", [[nf.stats.import()]])
+alias("^nf import (.+)$", [[nf.stats.import(matches[2])]])
 
 st.init()
 say("Leaderboard loaded! Type 'nf board' to see it.")

@@ -118,6 +118,8 @@ The host runs the game from Mudlet with these aliases.
 | `nf board` | Leaderboard add-on: shows the leaderboard to the host only |
 | `nf board party` | Leaderboard add-on: posts the leaderboard in party chat |
 | `nf stats <name>` | Leaderboard add-on: shows one player's record to the host only |
+| `nf export [<folder>]` | Leaderboard add-on: saves every result to `newfawn-results-<date>-<time>.lua` in a folder (a folder picker opens unless a path is given) |
+| `nf import [<file>]` | Leaderboard add-on: adds the results from an export file (a file picker opens unless a path is given); results already in the database are skipped |
 
 Auto-roll gives about 1 wolf per 5 players, rounded to the nearest whole number, with at least 2 wolves. The Doe, when switched on, is taken from the fawns' side. The script saves its state after every change and restores a saved game, with the timer held until `nf resume`, when it is reloaded.
 
@@ -170,6 +172,20 @@ Wolf win rates depend on the wolf-to-fawn ratio, and the community is free to ch
 
 These live in `nf.stats.cfg` at the top of `stats.lua` and survive a re-save: `ruleset`, `host`, `minGames` (3), `boardSize` (3), `priorWins` and `priorGames` (2 and 4), and `streakMin` (3).
 
-### Sharing results later
+### Sharing results
 
-Every row names its host and the time the game ended, and its key is unique, so logs from different hosts can later be merged into one central board without double counting. Results are reported by whoever hosted the game, so a central board would need some way to tell trusted hosts from the rest.
+Every row names its host and the time the game ended, and its key is unique, so logs from different hosts can be merged without double counting. Results are reported by whoever hosted the game, so anything like a central board would need some way to tell trusted hosts from the rest. For now there is no central server; hosts move results around with `nf export` and `nf import`.
+
+**Export.** `nf export` saves every row in the `results` sheet, from all rulesets, so nothing is filtered out. The file is a Lua table written with Mudlet's `table.save`:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | Always `newfawn-results`. Anything else is refused on import. |
+| `version` | The export format version (1). A file from a newer version is refused. |
+| `exported` | When the file was made, as UTC epoch seconds. |
+| `host` | The exporting host's character name. |
+| `rows` | A list of rows with the same eight columns as the sheet. |
+
+**Import.** `nf import` reads the file with `table.load`, checks the header, and adds each row that has all eight columns with sensible values (a number for `ts`, 0 or 1 for `win`, a role of `fawn`, `wolf` or `doe`, and text everywhere else). Rows that fail the check are counted and skipped. A row whose `rowkey` is already in the database is skipped silently by the sheet's `IGNORE` policy, which makes imports safe to repeat. The host sees how many rows were added, how many were already there, and how many were skipped. Imported rows keep their original `host` and `ruleset`, and the boards still count only the current ruleset.
+
+Both commands open a Mudlet file dialog (`invokeFileDialog`): a folder picker for export and a file picker for import. Typing a path after the command, as in `nf export <folder>` or `nf import <file>`, skips the dialog. Only import files from people you trust, since a result file is not signed.

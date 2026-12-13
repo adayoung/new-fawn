@@ -56,6 +56,7 @@ Want bragging rights? It comes with the package, nothing extra to set up. 🎀 (
 - When a game ends, everyone's result is saved: their name, role, and whether their side won.
 - The host shares a little leaderboard in party chat, and each player gets a private tell with their own record. Hot streaks and meadow regulars get a shout-out. 🔥
 - `nf board` shows it to you, `nf board party` shares it with everyone, and `nf stats <name>` shows one player's record.
+- `nf export` opens a folder picker and saves every result there as a file. `nf import` opens a file picker and adds the results from an export you already have. 📦 Results you already have are skipped, so it's safe to import the same file twice, or to merge files from other hosts.
 
 Games ended early with `nf stop` aren't counted. If you change the rules, change `nf.stats.cfg.ruleset` so the boards don't mix results from different rules. The details are in `DESIGN.md`.
 

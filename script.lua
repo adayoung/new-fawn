@@ -29,6 +29,8 @@
 --   nf board                     show the leaderboard on your own screen
 --   nf board party               post the leaderboard in party chat
 --   nf stats <name>              show one player's record
+--   nf export                    save every result to a file (pick a folder)
+--   nf import                    add results from an export file (pick the file)
 --
 -- Player commands:
 --   night, as a tell to the host:   cuddle <name>   (wolves; anything else = den chat)
@@ -721,6 +723,8 @@ function nf.help()
     "  nf board                   show the leaderboard on your own screen",
     "  nf board party             post it in party chat",
     "  nf stats [name]            one player's record",
+    "  nf export                  save every result to a file (pick a folder)",
+    "  nf import                  add results from an export file (pick the file)",
     "",
     "What players do:",
     "  Night (wolves, by tell to the host): cuddle [name]. Any other tell goes to",
