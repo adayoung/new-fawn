@@ -1,0 +1,81 @@
+name: Package
+
+# Every push to main and every pull request builds NewFawn.mpackage, so a broken
+# script or a broken build shows up before anything is released. The built
+# package is attached to the run, so testers can grab it from the Actions tab.
+#
+# Pushing a tag like v1.0.0 also publishes it as a GitHub release.
+# Tags with a dash in them (v1.1.0-rc1) are marked as pre-releases.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mudlet runs Lua 5.1, so that's the version worth checking against.
+      - name: Check the scripts parse
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          luac5.1 -p script.lua stats.lua
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./build.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NewFawn-${{ steps.version.outputs.version }}
+          path: NewFawn.mpackage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: NewFawn-*
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A release made by hand in the GitHub UI already exists by now; just
+          # attach the package to it. Otherwise create one.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" NewFawn.mpackage --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            extra=()
+            [[ "$TAG" == *-* ]] && extra+=(--prerelease)
+            gh release create "$TAG" NewFawn.mpackage \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --generate-notes \
+              "${extra[@]}"
+          fi

@@ -6,6 +6,9 @@ luac.out
 *.zip
 *.tar.gz
 
+# Built Mudlet package (see build.sh)
+*.mpackage
+
 # Object files
 *.o
 *.os
