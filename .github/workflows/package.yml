@@ -21,7 +21,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Not actions/checkout: it only understands 40-character SHA-1 commit ids,
+      # and this repo uses SHA-256 ones, so it looks for a branch named after
+      # the commit and fails with "couldn't find remote ref".
+      - name: Check out the code
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
 
       # Mudlet runs Lua 5.1, so that's the version worth checking against.
       - name: Check the scripts parse
